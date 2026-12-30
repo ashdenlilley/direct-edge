@@ -1,0 +1,25 @@
+{
+  "name": "direct-edge",
+  "version": "0.2.0",
+  "private": true,
+  "description": "Exclusive touch input for the Corsair XENEON EDGE on Windows and macOS",
+  "type": "module",
+  "exports": {
+    "./edge-touch": "./web/edge-touch.mjs"
+  },
+  "files": [
+    "CHANGELOG.md",
+    "Cargo.toml",
+    "docs",
+    "examples",
+    "src",
+    "web/edge-touch.mjs",
+    "windows"
+  ],
+  "scripts": {
+    "check": "cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked && cargo test --locked --features memory-peer && npm test",
+    "test": "node --test web/*.test.mjs scripts/*.test.mjs",
+    "preversion": "node scripts/version.mjs && npm run check",
+    "version": "node scripts/version.mjs"
+  }
+}
