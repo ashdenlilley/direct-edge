@@ -34,13 +34,13 @@ On Windows a closed session can take up to 150 ms to let go of the controller. S
 
 ## Open checks
 
-Only the ticked check has been done with this driver. Keep Edge Direct labelled Beta until the rest are. For each run, note the date, app version, Windows or macOS build, cable and result.
+Only the ticked checks have been done with this driver. Keep Edge Direct labelled Beta until the rest are. For each run, note the date, app version, Windows or macOS build, cable and result.
 
 Start with `cargo run --example monitor`. It needs none of the apps, so it separates driver problems from app problems.
 
 ### Windows
 
-- [ ] Run the three script tests in Windows PowerShell 5.1.
+- [x] Run the three script tests in Windows PowerShell 5.1. Passed on GitHub's `windows-latest`, 31 December 2026.
 - [ ] Set up a new share, recheck it with **S** and remove it with **U**.
 - [ ] Recheck and remove a share made by Odyssey or Clutch.
 - [ ] Run the monitor. All four corners read correctly, two fingers appear together, the picture stays on, the cursor stays still and the front window keeps focus.

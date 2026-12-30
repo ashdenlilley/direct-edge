@@ -4,7 +4,7 @@ One shared touch driver for the Corsair XENEON EDGE, for Odyssey, Clutch and Ede
 
 By default the Edge acts as a mouse, so a tap on the panel can move the cursor or take focus from a game on the main screen. Direct Edge takes the touch controller away from the operating system and gives its raw contacts to one app. The picture on the panel is unaffected, and the driver never sends mouse, keyboard or touch input of its own.
 
-> **Status: beta.** This shared version passes its automated tests and recognises a real Edge on a Mac, but nobody has tapped one with it yet. Its Mac code comes from Eden, where a build of 0.8.1 passed a touch test on a real Edge. Nothing has run on Windows. See the [open hardware checks](docs/hardware.md#open-checks).
+> **Status: beta.** This shared version passes its automated tests on Windows and macOS, and recognises a real Edge on a Mac. Nobody has tapped one with it yet, and it has never been used with an Edge on Windows. Its Mac code comes from Eden, where a build of 0.8.1 passed a touch test on a real Edge. See the [open hardware checks](docs/hardware.md#open-checks).
 
 Change the driver only here. Each app then takes a new release with one command: see [Releases and updates](docs/releases.md). The apps still have their own copies for now, and the [migration guide](docs/migration.md) has the steps to replace them.
 
