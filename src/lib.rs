@@ -11,8 +11,13 @@
 //! Both hand the controller back when the app drops the connection, exits or
 //! lets a trial run out. Missing heartbeats also end a session on Windows. On
 //! macOS they only pause one that the user kept.
+//!
+//! `display` is separate from touch. It reads and changes the Edge's own
+//! brightness, contrast and colour levels.
 #![deny(unsafe_code)]
 
+#[cfg(any(windows, target_os = "macos"))]
+pub mod display;
 mod hid;
 #[cfg(target_os = "macos")]
 pub mod macos;

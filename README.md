@@ -1,10 +1,10 @@
 # Direct Edge
 
-One shared touch driver for the Corsair XENEON EDGE, for Odyssey, Clutch and Eden on Windows and macOS.
+One shared driver for the Corsair XENEON EDGE, for Odyssey, Clutch and Eden on Windows and macOS. It handles touch, and the display's own brightness, contrast and colour levels.
 
 By default the Edge acts as a mouse, so a tap on the panel can move the cursor or take focus from a game on the main screen. Direct Edge takes the touch controller away from the operating system and gives its raw contacts to one app. The picture on the panel is unaffected, and the driver never sends mouse, keyboard or touch input of its own.
 
-> **Status: beta.** This shared version passes its automated tests on Windows and macOS, and recognises a real Edge on a Mac. Nobody has tapped one with it yet, and it has never been used with an Edge on Windows. Its Mac code comes from Eden, where a build of 0.8.1 passed a touch test on a real Edge. See the [open hardware checks](docs/hardware.md#open-checks).
+> **Status: beta.** This shared version passes its automated tests on Windows and macOS. On a Mac it recognises a real Edge and has changed its display settings. Nobody has tapped one with it yet, and it has never been used with an Edge on Windows. Its Mac touch code comes from Eden, where a build of 0.8.1 passed a touch test on a real Edge. See the [open hardware checks](docs/hardware.md#open-checks).
 
 Change the driver only here. Each app then takes a new release with one command: see [Releases and updates](docs/releases.md). The apps still have their own copies for now, and the [migration guide](docs/migration.md) has the steps to replace them.
 
@@ -29,11 +29,13 @@ A session starts as a 30-second trial that only draws dots. The user keeps it by
 | `src/windows.rs`, `src/windows/` | Windows session, USB/IP client, share and mouse checks |
 | `src/macos.rs`, `src/macos/` | macOS reader and tap rules |
 | `src/hid.rs` | Touch report decoder used by both |
+| `src/display.rs`, `src/display/` | Brightness, contrast and colour levels, separate from touch |
 | `web/edge-touch.mjs` | Page module that turns contacts into button actions and gestures |
 | `windows/Edge-Direct.ps1` | Sets up, rechecks and removes the USB share. Ship it with each app |
 | `windows/Verify-Edge.ps1` | Read-only share check, embedded in the crate |
 | `windows/bundle-edge.mjs` | Downloads the pinned usbipd-win installer, its source and notices for packaging |
 | `examples/monitor.rs` | Prints touches from a connected Edge without any app |
+| `examples/display.rs` | Prints a connected Edge's display settings, or changes one |
 | `scripts/version.mjs` | Keeps the version number the same everywhere when you release |
 
 ## Add it to an app
@@ -164,6 +166,36 @@ setInterval(() => send({ type: 'heartbeat' }), 500);
 
 Buttons need `data-edge-action="name"`. Add `data-edge-gesture` to surfaces that need drags or pinches. On macOS, also pass `pinnedVisible`, because WebKit can report the page as hidden while you work in another app.
 
+### Display settings
+
+`direct_edge::display` changes the panel itself, where a page can only dim its own window. It works on Windows and on Macs with Apple silicon, whether or not an app holds touch. It needs no USB share, trial or Input Monitoring. Threads and apps can use it at the same time, because they take turns.
+
+```rust
+use direct_edge::display::{Control, Display};
+
+// On a worker thread. A read takes about 0.1 seconds and a change about 0.2.
+std::thread::spawn(move || {
+    let result = Display::find().and_then(|edge| edge.set(Control::Brightness, 60));
+    post(result);
+});
+```
+
+Use `read` to fill in a settings page. It returns the value now and the highest one the display accepts.
+
+| Control | Highest | Corsair's default |
+| --- | --- | --- |
+| `Brightness` | 100 | 50 |
+| `Contrast` | 100 | 50 |
+| `Red` | 255 | 151 |
+| `Green` | 255 | 127 |
+| `Blue` | 255 | 139 |
+
+The Edge takes colours in steps of 1%, so a colour can end up 1 away from the value you ask for. `set` returns the value it ended on.
+
+Change a value when the user lets go of a slider, not on every movement. Stop sliders above 0. With contrast or all three colours at 0 the picture can go black, and the slider with it.
+
+Some Mac HDMI ports and docks [don't carry these settings](docs/hardware.md#mac-connections). iCUE's separate Backlight setting [isn't available yet](docs/hardware.md#backlight).
+
 ## What each app must do
 
 The driver can't see the app's window, page or settings, so these rules are the app's job. Skipping one can send a tap to the wrong control or leave the user without a working pointer.
@@ -203,6 +235,19 @@ To test real taps, close every app that uses the Edge and run the monitor. It ho
 
 ```sh
 cargo run --example monitor
+```
+
+To print the display settings of a connected Edge, or change one:
+
+```sh
+cargo run --example display
+cargo run --example display -- brightness 60
+```
+
+To test all of them, watch the Edge and run this. It changes each setting for a second, then puts it back. A colour can end up 1 away from where it was.
+
+```sh
+cargo test --lib -- --ignored a_real_edge_takes_every_change --nocapture
 ```
 
 `Edge-Direct.ps1` and `Verify-Edge.ps1` contain the same block of firewall checks. Change both together. A Rust test fails if they differ.

@@ -2,6 +2,12 @@
 
 A new last number (0.2.0 to 0.2.1) is safe to take as it is. A new middle number (0.2.x to 0.3.0) means some apps have to change their own code. Those changes are listed first, under **Apps must**. See [Releases and updates](docs/releases.md).
 
+## Unreleased
+
+**Added**
+
+- **Display settings:** `direct_edge::display` reads and changes the Edge's own brightness, contrast and red, green and blue levels, on Windows and on Macs with Apple silicon. It is separate from touch, so apps can take this release without changing anything. It needs Rust 1.89 or later. Brightness, contrast, red and green were changed on a real Edge from a Mac. Blue and Windows haven't been tried on one. iCUE's Backlight setting isn't included yet.
+
 ## 0.2.0 - 2026-12-31
 
 Merges the driver changes Eden made up to 0.8.2 and fixes two problems found in them. Clutch 0.2.1 and Odyssey 0.7.1 had no driver changes.
