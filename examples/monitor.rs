@@ -3,31 +3,43 @@
 //!     cargo run --example monitor
 //!
 //! While it runs, tapping the Edge must not move the cursor or change focus.
-//! On Windows, run `Edge-Direct.ps1 -Configure` first. Stop early with Ctrl+C.
+//! On Windows, install the driver first. Stop early with Ctrl+C.
 use std::{sync::mpsc, time::Duration};
 
 const TICK: Duration = Duration::from_millis(250);
 
 #[cfg(windows)]
-fn main() -> Result<(), &'static str> {
+pub fn main() -> Result<(), &'static str> {
     use direct_edge::windows::{Input, verify};
 
-    println!("Checking the USB share...");
-    let share = verify()?;
-    println!("{} share on USB {}", share.owner, share.bus);
+    let edge = verify()?;
+    println!("Edge found: {}", edge.instance);
+    println!("Tap it, also with several fingers. The cursor must stay still.");
     let (wake, woken) = mpsc::channel();
-    let mut print = |name: &str, data: serde_json::Value| println!("{name} {data}");
+    let mut print = |name: &str, data: serde_json::Value| {
+        if name == "edge_preview" {
+            let percent = |axis: &str| data[axis].as_f64().unwrap_or_default() * 100.;
+            println!(
+                "Finger {} {} at {:.1}% across, {:.1}% down",
+                data["id"],
+                data["type"].as_str().unwrap_or_default(),
+                percent("x"),
+                percent("y")
+            );
+        }
+    };
     let mut input = Input::default();
     input.sync("monitor", None, true, Some(true), || {}, &mut print);
     let notify = move || {
         let _ = wake.send(());
     };
-    input.test(&share.bus, notify, &mut print);
+    input.test(&edge.instance, notify, &mut print);
     while input.running() {
         let _ = woken.recv_timeout(TICK);
         input.heartbeat();
         input.drain(Some(1), &mut print);
     }
+    println!("{}", input.status()["error"].as_str().unwrap_or_default());
     Ok(())
 }
 

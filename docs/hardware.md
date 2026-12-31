@@ -9,15 +9,30 @@ USB `27C0:0859` (WCH), device release 0150, three HID interfaces:
 | Interface | Role | Endpoint | Descriptor | Input report |
 | --- | --- | --- | --- | --- |
 | 0 | Touch, 10 fingers | `0x81` | 704 bytes | 54 bytes, ID `0x0D` |
-| 1 | Vendor, never opened | | | |
+| 1 | Vendor, never used | | | |
 | 2 | Absolute mouse, 1 finger | `0x83` | 80 bytes | 7 bytes, ID `7` |
 
 - Touch coordinates run to 16383 across and 9599 down. The driver reports both as 0 to 1.
-- On Windows the driver reads feature report `0x0A` and expects `[10, 15]`. It then writes `[0x21, 2, 0]` to interface 0 to turn on multi-touch. The only other request that changes anything is the standard one that selects the USB configuration.
+- On Windows the driver takes all three interfaces, so the mouse never appears, and reads only interface 0. It reads feature report `0x0A`, expects `[10, 15]`, then writes `[0x21, 2, 0]` to turn on multi-touch. It writes nothing else.
 - On macOS it opens interfaces 0 and 2 and writes nothing, so the Edge stays in one-finger mode.
 - The panel is 2560 × 720. Its display ID is vendor `0x0E58`, model `0xED00`.
 
 A USB ID alone doesn't prove which screen was touched. The trial does, because the user sees the dots under their fingers.
+
+## The Windows driver
+
+`windows/direct-edge.inf` tells Windows to run any USB device with the ID above on WinUSB, instead of making a mouse and a touchscreen out of it. These checks keep it to the Edge:
+
+| When | Check |
+| --- | --- |
+| Installing | Inside an Edge, the touch controller shares a USB hub with Corsair's own device, `1B1C:1D0D`. Setup refuses to run while another connected touchscreen has the same USB ID, because Windows would give that one the driver too |
+| Finding the Edge | The same check. With only one such touchscreen connected, a Corsair device on another hub is enough, in case someone else's Edge is wired differently |
+| Opening it | The interfaces, the touch report layout and feature report `0x0A` all match exactly, before anything is written |
+| While it is open | WinUSB lets one program open it. Everyone else gets an error until that program closes it or exits |
+
+For the shortest delay, four reads always wait in the USB driver, so the controller never finds nobody listening. A touch wakes a thread with the highest priority a normal program can have, and it hands the touch to the app at once. Nothing is polled and no network connection is involved, as it was with usbipd-win. The controller's own touch interval still applies.
+
+A touch only counts once the panel has been quiet for 80 ms after connecting. A finger that was already resting on it, or an old report in the controller, therefore never acts.
 
 ## Display settings
 
@@ -72,14 +87,14 @@ If moving a slider records nothing, iCUE uses the display connection for it inst
 | Limit | Value |
 | --- | --- |
 | Trial | 30 seconds |
-| Missing heartbeats | After 3 seconds, Windows sessions and Mac trials end. A kept Mac session pauses |
+| Missing heartbeats | After 3 seconds, a trial ends and a kept session pauses |
 | Oldest contact accepted | 250 ms |
-| Unread updates | The same happens at 64 |
-| Connecting to usbipd-win | 600 ms, then up to 18 seconds for the USB handshake |
-| Share check | 20 seconds |
+| Unread updates | 64. On macOS, a trial then ends and a kept session pauses. Windows drops the old ones and carries on |
+| Waiting for the controller's answer while connecting, on Windows | 1 second for each request |
+| Looking for a lost Edge, on Windows | Every half second |
 | Waiting for another app to finish with the display's settings | 3 seconds |
 
-On Windows a closed session can take up to 150 ms to let go of the controller. Starting a new one within that time can fail once with an error. Trying again works. On macOS, closing a session waits until the controller is free, which takes up to 80 ms.
+Closing a session waits until the controller is free, so the next one can start at once. That takes up to 80 ms.
 
 ## Open checks
 
@@ -89,13 +104,17 @@ Start with `cargo run --example monitor`. It needs none of the apps, so it separ
 
 ### Windows
 
-- [x] Run the three script tests in Windows PowerShell 5.1. Passed on GitHub's `windows-latest`, 31 December 2026.
-- [ ] Set up a new share, recheck it with **S** and remove it with **U**.
-- [ ] Recheck and remove a share made by Odyssey or Clutch.
-- [ ] Run the monitor. All four corners read correctly, two fingers appear together, the picture stays on, the cursor stays still and the front window keeps focus.
-- [ ] Keep a trial by clicking with a USB mouse while a game is in front. A click from the Edge or a Bluetooth mouse is refused.
-- [ ] Restart the app. It checks the share and reconnects without a new trial.
-- [ ] End a session in each of these ways: the shortcut, a normal exit, ending the app in Task Manager, a frozen page, unplugging USB, and sleep. Touch returns to Windows and no old tap does anything.
+- [ ] The `installer` job in `.github/workflows/test.yml` passes. It covers installing, touch, a second app, a pulled cable, updating and uninstalling with a virtual Edge.
+- [ ] Install the driver with a real Edge connected. The cursor stays still when you tap it, also after a restart and on another USB port.
+- [ ] Tick the driver's box on the last page of an app's installer. The newest driver downloads and its installer opens. Without an internet connection, the browser opens instead.
+- [ ] Run the touch test from the Start menu. All four corners read correctly, two fingers appear together, the picture stays on, the cursor stays still and the front window keeps focus.
+- [ ] Install it on a PC that had the Edge shared through usbipd-win. The share is gone and touch works.
+- [ ] Keep a trial by clicking with a USB mouse while a game is in front. A click from a Bluetooth mouse is refused.
+- [ ] Restart the app. It reconnects without a new trial.
+- [ ] After Keep, unplug the Edge for a few seconds, then let the PC sleep. Touch comes back by itself each time, and no old tap does anything.
+- [ ] End a session in each of these ways: the shortcut, a normal exit and ending the app in Task Manager. The Edge ignores taps, and another app can open it straight away.
+- [ ] After Keep, freeze the app for 5 seconds and tap while it is frozen. Nothing happens on either screen, and the first tap afterwards works.
+- [ ] Uninstall the driver. The Edge works as a Windows touchscreen again.
 - [ ] Run the display test in the [README](../README.md#test). Each setting visibly changes and comes back, and touch keeps working.
 - [ ] Change the brightness, then unplug the Edge and connect it again. It keeps the new value.
 - [ ] Make at least 50 taps in each game and display mode you use, with steering held. No focus changes, cursor jumps, missed taps or double taps.

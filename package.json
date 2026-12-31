@@ -14,10 +14,10 @@
     "examples",
     "src",
     "web/edge-touch.mjs",
-    "windows"
+    "windows/direct-edge.nsh"
   ],
   "scripts": {
-    "check": "cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked && cargo test --locked --features memory-peer && npm test",
+    "check": "cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked && npm test",
     "test": "node --test web/*.test.mjs scripts/*.test.mjs",
     "preversion": "node scripts/version.mjs && npm run check",
     "version": "node scripts/version.mjs"

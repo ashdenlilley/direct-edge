@@ -1,38 +1,60 @@
-//! Edge Direct for Windows. A local usbipd-win share takes the whole touch
-//! controller away from Windows, and [`Input`] reads it over loopback.
+//! Edge Direct for Windows. The [Direct Edge driver](DRIVER_URL) hands the whole
+//! touch controller to WinUSB, Microsoft's own USB driver, so Windows never
+//! makes a mouse or a touchscreen out of it. [`Input`] then opens it for one app
+//! at a time.
 //!
 //! Contacts only reach the app's controls after a timed test on the selected
-//! display. The transport never injects Windows mouse events.
-#[cfg(all(test, feature = "memory-peer"))]
-mod memory_peer;
+//! display. Nothing here sends input to Windows.
+mod controller;
+mod edge;
 mod mouse;
-mod share;
-mod usbip;
 #[cfg(windows)]
-mod verify;
+#[allow(unsafe_code)]
+mod winusb;
 
+/// Only Windows has the driver. Everything else is tested on every platform.
+#[cfg(not(windows))]
+mod winusb {
+    use super::{Checked, DRIVER_NEEDED, controller::Found, edge::Device};
+
+    pub fn connected(_: &str) -> Vec<Found> {
+        vec![]
+    }
+    pub fn interface(_: &str) -> Option<String> {
+        None
+    }
+    pub fn open(_: &str) -> Checked<Box<dyn Device>> {
+        Err(DRIVER_NEEDED)
+    }
+}
+
+pub use controller::{Controller, DRIVER_NEEDED, DRIVER_URL, MISSING, find, others, verify};
 #[cfg(windows)]
 pub use mouse::has_mouse;
 pub use mouse::independent_mouse;
-pub use share::Share;
-#[cfg(windows)]
-pub use verify::{UNVERIFIED, verify};
 
+use edge::Device;
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
+    thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 
-const EXPIRED: &str = "Test ended. Touch returned to Windows.";
-const STALLED: &str = "The app stopped responding. Windows may receive taps again.";
+const EXPIRED: &str = "The 30-second test ended.";
+const STALLED: &str = "The app stopped responding, so the test ended.";
+const TRIAL: Duration = Duration::from_secs(30);
+const TIMEOUT: Duration = Duration::from_secs(3);
+const MAX_AGE: Duration = Duration::from_millis(250);
+const MAX_PENDING: usize = 64;
 type Checked<T> = Result<T, &'static str>;
 /// Receives an event name and its payload for the app's UI.
 ///
 /// - `edge` is the session status: `enabled`, `testing`, `ready`, `signal`,
-///   `bus`, `touches` (total since connecting), `down`, `two` and `error`.
+///   `bus` (the controller in use), `touches` (total since connecting), `down`,
+///   `two` and `error`.
 /// - `edge_preview` is a contact to draw while the diagnostics panel is open.
 /// - `native_touch` is a live contact that may use controls.
 /// - `notice` is a sentence to show the user.
@@ -43,14 +65,25 @@ pub type Emit<'a> = &'a mut dyn FnMut(&str, Value);
 type Points = Vec<(u32, f64, f64)>;
 
 enum Update {
-    Connected(String),
+    Connected,
+    /// A kept session is waiting for the Edge to come back.
+    Lost(&'static str),
+    /// Every finger currently down.
     Frame(Instant, Points),
 }
 
-#[derive(Default)]
 struct Session {
+    /// When the trial ends. A kept session has none.
     deadline: Option<Instant>,
-    last_ui_tick: Option<Instant>,
+    heartbeat: Instant,
+    /// Contacts from before this never act. None while the page is silent.
+    live: Option<Instant>,
+    /// Waiting contacts were dropped, so a held one can no longer finish.
+    skipped: bool,
+    /// Whether the Edge has ever been open in this session.
+    connected: bool,
+    /// The reason last given for waiting, or empty while the Edge is open.
+    lost: &'static str,
     /// Why the session ended. Nothing queued may act after this is set.
     stopped: Option<&'static str>,
     pending: Vec<Update>,
@@ -61,82 +94,140 @@ impl Session {
         self.stopped.get_or_insert(reason);
         self.pending.clear();
     }
+    fn skip(&mut self) {
+        self.skipped = true;
+        self.pending.retain(|u| !matches!(u, Update::Frame(..)));
+    }
 }
 
-#[derive(Default)]
+/// What the USB thread and the app's UI thread share.
 struct Lease(Mutex<Session>);
 impl Lease {
+    fn new(trial: bool) -> Self {
+        let now = Instant::now();
+        Self(Mutex::new(Session {
+            deadline: trial.then_some(now + TRIAL),
+            heartbeat: now,
+            live: Some(now),
+            skipped: false,
+            connected: false,
+            lost: "",
+            stopped: None,
+            pending: vec![],
+        }))
+    }
+
+    /// Runs on the USB thread even when nobody touches the Edge, so a hung page
+    /// is noticed. That ends a trial. A kept session only goes quiet, because
+    /// the Edge has nowhere else to send its touches.
     fn check(&self) -> Checked<()> {
         let mut s = self.0.lock().unwrap();
-        // This runs on the USB reader even when a contact report never
-        // arrives. A hung WebView or native message pump must lose its lease.
-        if s.last_ui_tick
-            .is_some_and(|t| t.elapsed() >= Duration::from_secs(3))
-        {
-            s.stop(STALLED);
-        } else if s.deadline.is_some_and(|d| Instant::now() >= d) {
+        let now = Instant::now();
+        if now.saturating_duration_since(s.heartbeat) >= TIMEOUT {
+            if s.deadline.is_some() {
+                s.stop(STALLED);
+            } else if s.live.take().is_some() {
+                s.skip();
+            }
+        } else if s.deadline.is_some_and(|end| now >= end) {
             s.stop(EXPIRED);
         }
         s.stopped.map_or(Ok(()), Err)
     }
-    fn push(&self, item: Update, wake: &impl Fn()) {
+
+    fn heartbeat(&self) {
+        // A late one must first find out that it is late.
+        let _ = self.check();
         let mut s = self.0.lock().unwrap();
-        let notify = s.pending.is_empty();
-        if s.pending.len() >= 64 {
-            // A stalled WebView must never replay a backlog of commands.
-            s.stop("Touch queue stalled. Release and retry.");
-        } else {
-            s.pending.push(item);
+        let now = Instant::now();
+        s.heartbeat = now;
+        s.live.get_or_insert(now);
+    }
+
+    fn push(&self, update: Update, wake: &impl Fn()) {
+        let mut s = self.0.lock().unwrap();
+        if matches!(update, Update::Connected) {
+            s.connected = true;
+            s.lost = "";
         }
+        if s.live.is_none() || s.pending.len() >= MAX_PENDING {
+            // The app is behind. Keep what is down now, and replay nothing.
+            s.skip();
+            s.live = s.live.map(|_| Instant::now());
+        }
+        let notify = s.pending.is_empty();
+        s.pending.push(update);
         drop(s);
         if notify {
             wake()
         }
     }
-}
 
-struct Receiver(Arc<Lease>);
-impl Drop for Receiver {
-    fn drop(&mut self) {
-        self.0.0.lock().unwrap().stop(EXPIRED)
-    }
-}
-impl Receiver {
-    fn start(
-        bus: Option<String>,
-        preview: bool,
-        notify: impl Fn() + Send + 'static,
-    ) -> Checked<Self> {
-        let lease = Arc::new(Lease::default());
-        lease.0.lock().unwrap().last_ui_tick = Some(Instant::now());
-        if preview {
-            lease.0.lock().unwrap().deadline = Some(Instant::now() + Duration::from_secs(30));
+    /// Handles a failed connection. Returns the reason if that ends the session,
+    /// or nothing if it should wait for the Edge to come back.
+    fn lost(&self, reason: &'static str, wake: &impl Fn()) -> Checked<()> {
+        let mut s = self.0.lock().unwrap();
+        if s.deadline.is_some() || !s.connected {
+            s.stop(reason);
         }
-        let worker = lease.clone();
-        std::thread::Builder::new()
-            .name("edge-direct".into())
-            .spawn(move || {
-                let result = usbip::run(
-                    &worker,
-                    3240,
-                    bus.as_deref(),
-                    |id| worker.push(Update::Connected(id), &notify),
-                    |points| worker.push(Update::Frame(Instant::now(), points), &notify),
-                );
-                let reason = result.err().unwrap_or("Edge disconnected.");
-                worker.0.lock().unwrap().stop(reason);
-                notify()
-            })
-            .map_err(|_| "Cannot start Edge Direct.")?;
-        Ok(Self(lease))
+        if let Some(reason) = s.stopped {
+            return Err(reason);
+        }
+        if s.pending.is_empty() && s.lost == reason {
+            return Ok(());
+        }
+        s.lost = reason;
+        s.pending.clear();
+        s.pending.push(Update::Lost(reason));
+        drop(s);
+        wake();
+        Ok(())
     }
+
     fn keep(&self) -> bool {
-        let mut s = self.0.0.lock().unwrap();
+        let mut s = self.0.lock().unwrap();
         if s.stopped.is_some() || !s.deadline.is_some_and(|d| Instant::now() < d) {
             return false;
         }
         s.deadline = None;
         true
+    }
+}
+
+struct Receiver {
+    lease: Arc<Lease>,
+    worker: Option<JoinHandle<()>>,
+}
+impl Receiver {
+    fn start(
+        trial: bool,
+        open: impl FnMut() -> Checked<Box<dyn Device>> + Send + 'static,
+        notify: impl Fn() + Send + 'static,
+    ) -> Checked<Self> {
+        let lease = Arc::new(Lease::new(trial));
+        let shared = lease.clone();
+        let worker = thread::Builder::new()
+            .name("edge-direct".into())
+            .spawn(move || {
+                let reason = edge::run(&shared, open, &notify);
+                shared.0.lock().unwrap().stop(reason);
+                notify()
+            })
+            .map_err(|_| "Cannot start Edge Direct.")?;
+        Ok(Self {
+            lease,
+            worker: Some(worker),
+        })
+    }
+}
+impl Drop for Receiver {
+    fn drop(&mut self) {
+        self.lease.0.lock().unwrap().stop(EXPIRED);
+        // Wait until the Edge is closed, so the next session can open it.
+        if let Some(worker) = self.worker.take() {
+            worker.thread().unpark();
+            let _ = worker.join();
+        }
     }
 }
 
@@ -156,7 +247,8 @@ struct Status {
 /// One touch session. Keep it on the UI thread and pass its events to the page.
 ///
 /// `notify` closures run on the USB thread. Use them to wake the UI thread,
-/// which then calls [`drain`](Self::drain).
+/// which then calls [`drain`](Self::drain). They must not wait for it, because
+/// ending a session waits for the USB thread.
 pub struct Input {
     single: bool,
     panel: bool,
@@ -218,15 +310,16 @@ impl Input {
     /// Applies the app's current state. Call it whenever one of these changes.
     ///
     /// - `display` identifies the pinned Edge. A different value ends the session.
-    /// - `bus` is the bus ID the user chose to keep, or `None` for Windows touch.
-    ///   Connecting starts here, so verify the share first.
+    /// - `edge` is the [`Controller::instance`] the user chose to keep, or `None`
+    ///   while direct touch is off. Connecting starts here, so call `verify()`
+    ///   first.
     /// - `ready` means the app's window covers the Edge.
     /// - `panel` reports the diagnostics panel opening or closing. Closing it
     ///   ends a trial.
     pub fn sync(
         &mut self,
         display: &str,
-        bus: Option<&str>,
+        edge: Option<&str>,
         ready: bool,
         panel: Option<bool>,
         notify: impl Fn() + Send + 'static,
@@ -235,34 +328,31 @@ impl Input {
         let old = self.state.clone();
         let changed = self.display != display
             || old.ready != ready
-            || old.enabled != bus.is_some()
-            || bus.is_some_and(|id| id != old.bus);
+            || old.enabled != edge.is_some()
+            || edge.is_some_and(|id| id != old.bus);
         if changed || (old.testing && panel == Some(false)) {
             self.stop(emit);
             self.display = display.to_owned();
             self.state.ready = ready;
-            self.state.enabled = bus.is_some();
-            self.state.bus = bus.unwrap_or_default().to_owned();
+            self.state.enabled = edge.is_some();
+            self.state.bus = edge.unwrap_or_default().to_owned();
         }
         if let Some(open) = panel {
             self.interrupt(emit);
             self.panel = open;
         }
         if ready && self.state.enabled && self.receiver.is_none() && changed {
-            self.start(None, notify);
+            self.start(notify);
         }
         if self.state != old || panel.is_some() {
             self.send(emit)
         }
     }
 
-    fn start(&mut self, expected: Option<String>, notify: impl Fn() + Send + 'static) {
-        let bus = self
-            .state
-            .enabled
-            .then(|| self.state.bus.clone())
-            .or(expected);
-        match Receiver::start(bus, !self.state.enabled, notify) {
+    fn start(&mut self, notify: impl Fn() + Send + 'static) {
+        let edge = self.state.bus.clone();
+        let open = move || winusb::open(&edge);
+        match Receiver::start(!self.state.enabled, open, notify) {
             Ok(receiver) => {
                 self.receiver = Some(receiver);
                 self.state.testing = !self.state.enabled;
@@ -271,26 +361,28 @@ impl Input {
         }
     }
 
-    /// Starts the 30-second trial on a bus ID that `verify()` just returned.
-    /// Its contacts only appear as `edge_preview`.
-    pub fn test(&mut self, verified_bus: &str, notify: impl Fn() + Send + 'static, emit: Emit<'_>) {
+    /// Starts the 30-second trial on the [`Controller::instance`] that `verify()`
+    /// just returned. Its contacts only appear as `edge_preview`.
+    pub fn test(&mut self, edge: &str, notify: impl Fn() + Send + 'static, emit: Emit<'_>) {
         if self.panel
             && self.state.ready
             && self.receiver.is_none()
             && !self.state.enabled
-            && !verified_bus.is_empty()
+            && !edge.is_empty()
         {
             self.stop(emit);
-            self.start(Some(verified_bus.to_owned()), notify);
+            self.state.bus = edge.to_owned();
+            self.start(notify);
         }
         self.send(emit)
     }
 
     /// Renews the session. Call it from the page's own timer, about every
-    /// 500 ms. After 3 seconds without one, touch returns to Windows.
+    /// 500 ms. After 3 seconds without one, a trial ends. A kept session ignores
+    /// touch until the next heartbeat instead.
     pub fn heartbeat(&self) {
         if let Some(receiver) = &self.receiver {
-            receiver.0.0.lock().unwrap().last_ui_tick = Some(Instant::now());
+            receiver.lease.heartbeat();
         }
     }
 
@@ -298,7 +390,9 @@ impl Input {
     pub fn testing(&self) -> bool {
         self.state.testing
     }
-    /// Whether this session holds, or is opening, the controller.
+    /// Whether this session holds the Edge, is opening it, or is waiting for it
+    /// to come back. After Keep, an unplugged Edge or a sleeping PC doesn't end
+    /// the session. `signal` is false and `error` says why until touch is back.
     pub fn running(&self) -> bool {
         self.receiver.is_some()
     }
@@ -312,11 +406,12 @@ impl Input {
         json!(self.state)
     }
 
-    /// Keeps a passed trial, or returns touch to Windows.
+    /// Keeps a passed trial, or turns direct touch off.
     ///
     /// Keeping needs two fingers seen together and then lifted. The app must
-    /// also check that a separate mouse clicked Keep. `save` stores the bus ID,
-    /// or `None` on release. If it fails while keeping, touch is released.
+    /// also check that a separate mouse clicked Keep. `save` stores the
+    /// [`Controller::instance`], or `None` when turning it off. If it fails while
+    /// keeping, the session ends.
     pub fn select(
         &mut self,
         enabled: bool,
@@ -332,8 +427,7 @@ impl Input {
                 && self.state.two
                 && self.active == 0
                 && self.points.is_empty()
-                && !self.state.bus.is_empty()
-                && self.receiver.as_ref().is_some_and(Receiver::keep))
+                && self.receiver.as_ref().is_some_and(|r| r.lease.keep()))
             {
                 emit(
                     "notice",
@@ -365,7 +459,7 @@ impl Input {
                     self.state.bus.clear();
                 }
                 Err(e) => {
-                    self.state.error = "Released for this session. Could not save settings.";
+                    self.state.error = "Off for this session. Could not save settings.";
                     emit("notice", json!(e))
                 }
             }
@@ -394,21 +488,34 @@ impl Input {
             return;
         };
         let old = self.state.clone();
-        // Read both under one lock, so a tap queued just before the connection
-        // ended can't act afterwards.
-        let (updates, stopped) = {
-            let mut session = receiver.0.0.lock().unwrap();
-            (std::mem::take(&mut session.pending), session.stopped)
+        // Read these under one lock, so a tap queued just before the session ended
+        // or paused can't act afterwards.
+        let (updates, skipped, live, stopped) = {
+            let mut s = receiver.lease.0.lock().unwrap();
+            let updates = std::mem::take(&mut s.pending);
+            (updates, std::mem::take(&mut s.skipped), s.live, s.stopped)
         };
         if let Some(reason) = stopped {
             self.stop(emit);
             self.state.error = reason;
         } else {
+            if skipped {
+                self.interrupt(emit);
+            }
             for update in updates {
                 match update {
-                    Update::Connected(bus) => {
-                        self.state.bus = bus;
+                    Update::Connected => {
                         self.state.signal = true;
+                        self.state.touches = 0;
+                        self.state.error = "";
+                    }
+                    Update::Lost(reason) => {
+                        self.interrupt(emit);
+                        self.points.clear();
+                        self.state.signal = false;
+                        self.state.touches = 0;
+                        self.state.down = 0;
+                        self.state.error = reason;
                     }
                     Update::Frame(at, next) => {
                         // Two single_touch rules. A finger that lands as another
@@ -422,7 +529,8 @@ impl Input {
                         let blocked = self.single && self.active == 0 && !self.points.is_empty();
                         let valid = !mixed
                             && at >= self.changed
-                            && at.elapsed() < Duration::from_millis(250)
+                            && live.is_some_and(|since| at >= since)
+                            && at.elapsed() < MAX_AGE
                             && target.is_some()
                             && (self.target.is_none() || self.target == target);
                         if !valid {
@@ -491,5 +599,5 @@ fn utf16(data: &[u16]) -> String {
 
 #[cfg(test)]
 mod tests;
-#[cfg(test)]
-mod transport_tests;
+#[cfg(all(test, windows))]
+mod virtual_edge;

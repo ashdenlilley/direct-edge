@@ -1,6 +1,11 @@
 # Releases and updates
 
-Change the driver only in this repo. Each app takes a new release when you run one command in it. Nothing updates by itself, so no app gets a touch change that you haven't tried in it.
+Change the driver only in this repo. Each release has two parts:
+
+- **The code inside each app.** An app takes a new release when you run one command in it. Nothing updates by itself, so no app gets a touch change that you haven't tried in it.
+- **The Windows driver installer**, which people install once for all their apps. The [download link](../README.md#offer-the-windows-driver) always gives them the newest one.
+
+The installer only gives the Edge to WinUSB. How touch works is in the first part, so most releases don't require anyone to run a new installer.
 
 | You want to | Do this |
 | --- | --- |
@@ -27,7 +32,7 @@ Change the driver only in this repo. Each app takes a new release when you run o
 
 ## Release it
 
-1. Commit to `main` and push. Wait for the **Test** workflow to pass on Windows and macOS.
+1. Commit to `main` and push. Wait for the **Test** workflow to pass on Windows and macOS. It also builds the Windows installer and tries it with a virtual Edge. To try that installer with a real one first, download **Direct-Edge-Setup** from the bottom of the workflow run's page.
 2. Create the version:
 
    ```sh
@@ -41,9 +46,11 @@ Change the driver only in this repo. Each app takes a new release when you run o
    git push --follow-tags
    ```
 
+   GitHub runs the same tests again, then publishes the release with its installer. The download link changes over once that has worked.
+
 `npm version` puts the same number in `package.json`, `Cargo.toml`, `Cargo.lock` and the changelog, then commits and tags it. It refuses if there are no release notes, if anything is uncommitted or if a check fails.
 
-Never move or delete a published tag. Release a new version instead.
+Never move or delete a published tag. Release a new version instead. Never publish a release on GitHub by hand either: the link takes `Direct-Edge-Setup.exe` from the newest release, so one without that file breaks the link in every app.
 
 ## Update an app
 
@@ -68,7 +75,7 @@ A plain `npm install`, `npm ci` or GitHub build never changes the driver version
 `edge:update` skips these. Read **Apps must** in the changelog, make the changes, then name the new range:
 
 ```sh
-npm install "direct-edge@github:ashdenlilley/direct-edge#semver:^0.3.0"
+npm install "direct-edge@github:ashdenlilley/direct-edge#semver:^0.4.0"
 npm run edge:update
 ```
 
@@ -77,11 +84,11 @@ npm run edge:update
 Name the exact version:
 
 ```sh
-npm install "direct-edge@github:ashdenlilley/direct-edge#semver:0.2.0"
+npm install "direct-edge@github:ashdenlilley/direct-edge#semver:0.3.0"
 npm run edge:update
 ```
 
-The app stays on that version until you put the range back, such as `^0.2.0`.
+The app stays on that version until you put the range back, such as `^0.3.0`. Versions before 0.3.0 don't work with the Windows driver.
 
 ## If something fails
 
@@ -90,3 +97,4 @@ The app stays on that version until you put the range back, such as `^0.2.0`.
 | `EALLOWGIT` | Add `allow-git=root` to the app's `.npmrc`. |
 | `cannot update the lock file … because --locked was passed` | Only npm's half of the update ran. Run `npm run edge:update`. |
 | ``no matching package named `direct-edge` found`` | Run `npm install` before Cargo. On GitHub, put `npm ci` before the Cargo steps. |
+| The workflow for a new tag failed | Nothing was published, and the link still gives the previous installer. If GitHub had a passing problem, choose **Re-run failed jobs**. Otherwise fix it and release a new version. |

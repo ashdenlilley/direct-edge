@@ -5,12 +5,13 @@
 //! controller away from the operating system and gives its raw contacts to one
 //! app. It never injects cursor, keyboard or touch input.
 //!
-//! - `windows` imports the USB controller through a local usbipd-win share.
+//! - `windows` opens the USB controller through the Direct Edge driver.
 //! - `macos` seizes the controller's HID interfaces through IOKit.
 //!
-//! Both hand the controller back when the app drops the connection, exits or
-//! lets a trial run out. Missing heartbeats also end a session on Windows. On
-//! macOS they only pause one that the user kept.
+//! Both let go of the controller when the app drops the connection, exits or
+//! lets a trial run out. macOS then uses it as a mouse again. Windows doesn't,
+//! until the user uninstalls the driver. Missing heartbeats end a trial, but only
+//! pause a session that the user kept.
 //!
 //! `display` is separate from touch. It reads and changes the Edge's own
 //! brightness, contrast and colour levels.
@@ -21,8 +22,8 @@ pub mod display;
 mod hid;
 #[cfg(target_os = "macos")]
 pub mod macos;
-/// The session is portable and tested on every platform. Only the share and
-/// mouse checks need Windows.
+/// The session is portable and tested on every platform. Only the USB driver and
+/// the mouse check need Windows.
 pub mod windows;
 
 use serde_json::Value;

@@ -2,6 +2,32 @@
 
 A new last number (0.2.0 to 0.2.1) is safe to take as it is. A new middle number (0.2.x to 0.3.0) means some apps have to change their own code. Those changes are listed first, under **Apps must**. See [Releases and updates](docs/releases.md).
 
+## Unreleased
+
+Windows gets its own driver and installer. They replace usbipd-win, which carried every touch over a network connection inside the PC. Nobody has used the new driver with a real Edge yet.
+
+**Apps must**
+
+- **Windows:** offer the [driver installer](https://github.com/ashdenlilley/direct-edge/releases/latest/download/Direct-Edge-Setup.exe) in your app's own installer, and in the app when `verify()` returns `DRIVER_NEEDED`. People install it once for all their apps. The link never changes. For NSIS, include `windows/direct-edge.nsh`, which adds a box that downloads and opens the newest one.
+- **Windows:** use `Controller` instead of `Share`, and its `instance` instead of the bus ID in `sync`, `test` and `select`. The `bus` in the `edge` payload is now that `instance` too. Consent saved with an older version still loads.
+- **Windows:** change texts that say Windows gets touch back. While the driver is installed, a released Edge ignores taps. For the same reason, don't release touch when the page is slow or the PC goes to sleep.
+- **Windows:** stop shipping `Edge-Direct.ps1`, `Verify-Edge.ps1` and the usbipd-win installer. They are gone from this repo.
+
+The [migration guide](docs/migration.md) has the steps for each app.
+
+**Added**
+
+- **Windows:** the driver gives the Edge's touch controller to WinUSB, on every USB port and from the moment it is connected. Windows never makes a mouse or a touchscreen out of it, so it can't move the cursor or take focus.
+- **Windows:** one app opens the controller at a time. Any other app gets an error until the first one lets go.
+- **Windows:** four reads always wait in the USB driver, and a high-priority thread passes each touch on at once.
+- **Windows:** after Keep, a slow page only pauses touch. An unplugged cable or a sleeping PC interrupts it, and it comes back by itself.
+- **Windows:** `verify()` takes a few milliseconds instead of up to 20 seconds, and needs no thread.
+- **Windows:** **Direct Edge touch test** in the Start menu prints every touch, without any app or Rust.
+
+**Fixed**
+
+- **Windows:** closing a session waits for the controller, so the next one can no longer fail by starting too soon.
+
 ## 0.2.1 - 2026-12-31
 
 **Added**

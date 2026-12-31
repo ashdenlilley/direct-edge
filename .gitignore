@@ -1,6 +1,5 @@
 /target/
 /node_modules/
 /dist/
-/windows/Edge-Direct/
 .DS_Store
 *.log

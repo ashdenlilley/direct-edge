@@ -3,6 +3,7 @@ name: Test
 on:
   push:
     branches: [main]
+    tags: ['v*']
   pull_request:
   workflow_dispatch:
 
@@ -26,11 +27,74 @@ jobs:
           node-version: '24'
       - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt
       - run: npm run check
-      - name: Test the setup scripts in Windows PowerShell 5.1
-        if: runner.os == 'Windows'
+
+  # Builds the Windows installer, then runs it with a virtual Edge.
+  installer:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
         shell: powershell
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      - run: rustup toolchain install stable --profile minimal
+      - run: choco install nsis --version 3.11.0 --yes --no-progress
+      # Twice, because the test also updates from an older build.
+      - run: |
+          ./windows/build.ps1
+          Move-Item dist/Direct-Edge-Setup.exe $env:RUNNER_TEMP/older.exe
+          ./windows/build.ps1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Direct-Edge-Setup
+          path: dist/Direct-Edge-Setup.exe
+          if-no-files-found: error
+      - name: Install usbip-win2, which can connect a virtual USB device
         run: |
           $ErrorActionPreference = 'Stop'
-          & ./windows/test-edge-rule.ps1
-          & ./windows/test-edge-setup.ps1
-          & ./windows/test-edge-verify.ps1
+          $setup = "$env:RUNNER_TEMP/usbip.exe"
+          curl.exe -fsSL -o $setup https://github.com/vadimgrn/usbip-win2/releases/download/v.0.9.7.5/USBip-0.9.7.5-x64-release.exe
+          if ((Get-FileHash $setup).Hash -ne '6f429dd47cfe371dbd275ced5fc512494918683b07853cbdf2d8c25e4274fd74') {
+            throw 'This is not the usbip-win2 that was checked.'
+          }
+          $run = Start-Process $setup '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /TYPE=compact' -Wait -PassThru
+          if ($run.ExitCode) { throw "usbip-win2 failed with $($run.ExitCode)." }
+      - name: Install, touch, unplug, update and uninstall
+        run: |
+          $env:DIRECT_EDGE_SETUPS = "$env:RUNNER_TEMP\older.exe;$pwd\dist\Direct-Edge-Setup.exe"
+          cargo test --locked --lib virtual_edge -- --ignored --nocapture
+      - name: Show what Windows did with the driver
+        if: failure()
+        run: |
+          pnputil /enum-devices /connected /class USB
+          target/driver/direct-edge-driver.exe install
+          Get-Content C:/Windows/INF/setupapi.dev.log -Tail 400
+
+  # Every app's installer links to the newest release, so each one needs this file.
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [test, installer]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Direct-Edge-Setup
+      - run: gh release create "$TAG" Direct-Edge-Setup.exe --verify-tag --title "Direct Edge ${TAG#v}" --notes "$NOTES"
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          NOTES: |
+            **Windows 10 or 11:** download and run `Direct-Edge-Setup.exe`. If Windows says it protected your PC, choose **More info**, then **Run anyway**.
+
+            **Mac:** apps need no driver.
+
+            [What changed](https://github.com/${{ github.repository }}/blob/${{ github.ref_name }}/CHANGELOG.md)

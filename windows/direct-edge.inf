@@ -1,0 +1,44 @@
+; Gives the touch controller of a XENEON EDGE to WinUSB, the USB driver that comes
+; with Windows. Windows then never makes a mouse or a touchscreen out of it. Taps
+; can't move the cursor or take focus, on any USB port, from startup, whether or
+; not an app is using the Edge.
+;
+; build.ps1 sets DriverVer. Never remove an ID from DeviceInterfaceGUIDs. Apps
+; find the driver by it, and older apps must keep working with the newest driver.
+
+[Version]
+Signature="$Windows NT$"
+Class=USBDevice
+ClassGuid={88BAE032-5A81-49F0-BC3D-A4FF138216D6}
+Provider=%Direct_Edge%
+CatalogFile=direct-edge.cat
+DriverVer=01/01/2026,0.0.0.0
+PnpLockdown=1
+
+[Manufacturer]
+%Direct_Edge%=Edge,NTamd64
+
+; The whole controller, not one of its three interfaces.
+[Edge.NTamd64]
+%Device%=Edge_Install,USB\VID_27C0&PID_0859
+
+[Edge_Install]
+Include=winusb.inf
+Needs=WINUSB.NT
+
+[Edge_Install.Services]
+Include=winusb.inf
+Needs=WINUSB.NT.Services
+
+[Edge_Install.HW]
+AddReg=Edge_Registry
+
+[Edge_Registry]
+HKR,,DeviceInterfaceGUIDs,0x00010000,"{E58ED9B2-9CEB-433D-B2E2-5387A411665A}"
+; Never let it fall asleep between touches.
+HKR,,DeviceIdleEnabled,0x00010001,0
+HKR,,FriendlyName,,%Device%
+
+[Strings]
+Direct_Edge="Direct Edge"
+Device="XENEON EDGE touch (Direct Edge)"
