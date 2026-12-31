@@ -1,6 +1,6 @@
 {
   "name": "direct-edge",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "description": "Exclusive touch input and display settings for the Corsair XENEON EDGE on Windows and macOS",
   "type": "module",

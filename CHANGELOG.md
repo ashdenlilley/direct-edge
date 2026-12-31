@@ -2,7 +2,7 @@
 
 A new last number (0.2.0 to 0.2.1) is safe to take as it is. A new middle number (0.2.x to 0.3.0) means some apps have to change their own code. Those changes are listed first, under **Apps must**. See [Releases and updates](docs/releases.md).
 
-## Unreleased
+## 0.2.1 - 2026-12-31
 
 **Added**
 
