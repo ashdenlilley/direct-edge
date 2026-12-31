@@ -183,6 +183,14 @@ fn an_unknown_controller_is_never_written_to() {
 }
 
 #[test]
+fn the_polling_interval_does_not_matter() {
+    let mut fake = Fake::new(&[Quiet]);
+    fake.config[33] = 4;
+    let (_, log) = run(&Lease::new(true), vec![fake]);
+    assert_eq!(log, ["connected"]);
+}
+
+#[test]
 fn touches_from_before_the_connection_never_count() {
     let (down, up) = (scan(&[(1, true)]), scan(&[(1, false)]));
     // An old report, then a finger that was already resting on the panel.

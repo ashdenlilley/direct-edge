@@ -32,13 +32,15 @@ pub(super) trait Device {
 /// Checks that this is the one controller we know, then turns on multi-touch.
 fn attach(device: &mut dyn Device) -> Checked<Digitizer> {
     let mut config = [0; 91];
-    // Recognise this panel's three HID interfaces before writing anything.
+    // Recognise this panel's three HID interfaces before writing anything. How
+    // often to poll says nothing about that, and usbip-win2 changes it in the
+    // test with a virtual Edge.
     if device.configuration(&mut config)? != config.len()
         || config[..6] != [9, 2, 91, 0, 3, 1]
         || config[9..17] != [9, 4, 0, 0, 1, 3, 0, 0]
         || config[18..20] != [9, 0x21]
         || config[23..27] != [1, 0x22, 0xc0, 2]
-        || config[27..34] != [7, 5, 0x81, 3, 64, 0, 1]
+        || config[27..33] != [7, 5, 0x81, 3, 64, 0]
         || config[34..42] != [9, 4, 1, 0, 2, 3, 0, 0]
         || config[66..74] != [9, 4, 2, 0, 1, 3, 0, 0]
     {
